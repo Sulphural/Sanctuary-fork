@@ -40,6 +40,7 @@ public sealed class ItemIcons
     private readonly string? _clientFolder;
     private readonly Lazy<Catalog?> _catalog;
     private readonly ConcurrentDictionary<int, byte[]?> _cache = new();
+    private readonly ConcurrentDictionary<(int Set, int Type), byte[]?> _imageSetCache = new();
 
     public ItemIcons(ILogger<ItemIcons> logger, IResourceManager resourceManager, IOptions<WebAPIOptions> options)
     {
@@ -54,17 +55,27 @@ public sealed class ItemIcons
         return _cache.GetOrAdd(itemDefinitionId, Render);
     }
 
+    public byte[]? GetImageSetPng(int imageSetId, int imageType)
+    {
+        return _imageSetCache.GetOrAdd((imageSetId, imageType), key => RenderImageSet(key.Set, 0, key.Set, [.. Enumerable.Range(1, Math.Max(1, key.Type)).Reverse()]));
+    }
+
     private byte[]? Render(int itemDefinitionId)
+    {
+        if (!_resourceManager.ClientItemDefinitions.TryGetValue(itemDefinitionId, out var definition))
+            return null;
+
+        return RenderImageSet(definition.Icon.Id, definition.Icon.TintId, itemDefinitionId, [LargeIconType, MediumIconType, SmallIconType]);
+    }
+
+    private byte[]? RenderImageSet(int imageSetId, int tintId, int itemDefinitionId, int[] types)
     {
         var catalog = _catalog.Value;
 
-        if (catalog is null || !_resourceManager.ClientItemDefinitions.TryGetValue(itemDefinitionId, out var definition))
+        if (catalog is null || !catalog.ImageSets.TryGetValue(imageSetId, out var set))
             return null;
 
-        if (!catalog.ImageSets.TryGetValue(definition.Icon.Id, out var set))
-            return null;
-
-        foreach (var type in new[] { LargeIconType, MediumIconType, SmallIconType })
+        foreach (var type in types)
         {
             if (!set.TryGetValue(type, out var imageId) || !catalog.Images.TryGetValue(imageId, out var fileName))
                 continue;
@@ -77,7 +88,7 @@ public sealed class ItemIcons
             {
                 using var image = DecodeDds(dds);
 
-                if (definition.Icon.TintId != 0 && catalog.Tints.TryGetValue(definition.Icon.TintId, out var tint))
+                if (tintId != 0 && catalog.Tints.TryGetValue(tintId, out var tint))
                     ApplyTint(image, tint);
 
                 using var output = new MemoryStream();

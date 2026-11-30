@@ -60,6 +60,7 @@ builder.Services.AddSingleton<CharacterNames>();
 builder.Services.AddSingleton<CreatorCatalog>();
 builder.Services.AddSingleton<ItemNames>();
 builder.Services.AddSingleton<ItemIcons>();
+builder.Services.AddSingleton<GameNames>();
 builder.Services.AddSingleton<PortraitCutouts>();
 
 builder.Services.AddOptions<EmailOptions>()
@@ -138,12 +139,14 @@ _ = app.Services.GetRequiredService<CharacterNames>();
 app.UseWebsiteSecurityHeaders();
 
 var websiteRoot = app.Services.GetRequiredService<IOptions<WebAPIOptions>>().Value.WebsiteRoot;
+PhysicalFileProvider? playerPageFiles = null;
 
 if (!string.IsNullOrWhiteSpace(websiteRoot))
 {
     if (Directory.Exists(websiteRoot))
     {
         var websiteFiles = new PhysicalFileProvider(Path.GetFullPath(websiteRoot));
+        playerPageFiles = websiteFiles;
 
         app.UseStatusCodePages(async context =>
         {
@@ -189,5 +192,8 @@ app.MapAuthEndpoints();
 app.MapPortraitEndpoints();
 app.MapWebsiteEndpoints();
 app.MapPluginEndpoints();
+
+if (playerPageFiles is not null)
+    app.MapPlayerPages(playerPageFiles);
 
 app.Run();

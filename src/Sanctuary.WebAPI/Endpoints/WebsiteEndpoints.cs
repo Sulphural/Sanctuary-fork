@@ -60,6 +60,8 @@ public static class WebsiteEndpoints
 
         group.MapGet("/characters/search", SearchCharactersAsync).RequireRateLimiting(WebsiteSecurity.LookupPolicy);
         group.MapGet("/characters/{id}/profile", GetCharacterProfileAsync);
+        group.MapGet("/players/{name}", FindPlayerAsync).RequireRateLimiting(WebsiteSecurity.LookupPolicy);
+        group.MapGet("/jobs/{id:int}/icon", GetJobIcon).RequireRateLimiting(WebsiteSecurity.LookupPolicy);
         group.MapPost("/account/optin", SetEmailOptInAsync).RequireAuthorization().RequireRateLimiting(WebsiteSecurity.WritePolicy);
         group.MapGet("/characters/{id}/portrait", GetPortrait);
         group.MapGet("/characters/{id}/headshot", GetHeadshot);
@@ -319,6 +321,8 @@ public static class WebsiteEndpoints
             emailVerified = dbUser.EmailVerified,
             isMember = dbUser.IsMember && !Membership.HasExpired(dbUser),
             memberUntil = dbUser.IsMember && !Membership.HasExpired(dbUser) ? dbUser.MemberUntil : null,
+            lifetimeMember = Membership.IsLifetime(dbUser),
+            joined = dbUser.Created,
             isStaff = dbUser.IsAdmin || dbUser.IsMod,
             isAdmin = dbUser.IsAdmin,
             characters = dbUser.Characters
@@ -341,10 +345,36 @@ public static class WebsiteEndpoints
         });
     }
 
+    private static async Task<IResult> FindPlayerAsync(
+        string name,
+        IDbContextFactory<DatabaseContext> dbContextFactory,
+        CancellationToken cancellationToken)
+    {
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var id = await PlayerPages.FindCharacterIdAsync(dbContext, name, cancellationToken);
+
+        return id is null ? Results.NotFound() : Results.Ok(new { id });
+    }
+
+    private static IResult GetJobIcon(int id, int? level, HttpContext httpContext, GameNames gameNames, ItemIcons itemIcons)
+    {
+        var badge = gameNames.JobBadge(id);
+        var png = badge == 0 ? null : itemIcons.GetImageSetPng(badge, Math.Clamp(level ?? 1, 1, 20));
+
+        if (png is null)
+            return Results.NotFound();
+
+        httpContext.Response.Headers.CacheControl = "public, max-age=86400";
+        return Results.File(png, "image/png");
+    }
+
     private static async Task<IResult> GetCharacterProfileAsync(
         ulong id,
         ClaimsPrincipal principal,
         IResourceManager resourceManager,
+        ItemNames itemNames,
+        GameNames gameNames,
         IDbContextFactory<DatabaseContext> dbContextFactory,
         CancellationToken cancellationToken)
     {
@@ -372,6 +402,11 @@ public static class WebsiteEndpoints
                 Titles = x.Titles.Count,
                 Mounts = x.Mounts.Count,
                 Pets = x.Pets.Count,
+                FriendCount = x.Friends.Count,
+                x.ActiveProfileId,
+                Jobs = x.Profiles.Where(p => p.Level > 0).Select(p => new { p.Id, p.Level }).ToList(),
+                PetList = x.Pets.Select(p => new { p.Definition, p.Name }).ToList(),
+                MountList = x.Mounts.Select(m => new { m.Definition, m.IsUpgraded }).ToList(),
                 Friends = x.Friends.Select(f => new { f.FriendCharacter.Id, f.FriendCharacter.FirstName, f.FriendCharacter.LastName, f.FriendCharacter.LastLogin }).ToList()
             })
             .SingleOrDefaultAsync(cancellationToken);
@@ -401,6 +436,19 @@ public static class WebsiteEndpoints
             titles = character.Titles,
             mounts = character.Mounts,
             pets = character.Pets,
+            friendCount = character.FriendCount,
+            activeJob = gameNames.JobName(character.ActiveProfileId),
+            jobs = character.Jobs
+                .Select(j => new { id = j.Id, name = gameNames.JobName(j.Id), level = j.Level })
+                .Where(j => j.name is not null)
+                .OrderByDescending(j => j.level)
+                .ThenBy(j => j.name, StringComparer.OrdinalIgnoreCase),
+            petList = character.PetList
+                .Select(p => new { item = p.Definition, species = itemNames.NameOf(p.Definition), name = p.Name })
+                .OrderBy(p => p.species, StringComparer.OrdinalIgnoreCase),
+            mountList = character.MountList
+                .Select(m => new { item = gameNames.MountItem(m.Definition), name = gameNames.MountName(m.Definition), upgraded = m.IsUpgraded })
+                .OrderBy(m => m.name, StringComparer.OrdinalIgnoreCase),
             hasPortrait = HasPortraitFile(character.Id, "portrait.png"),
             portraitStamp = PortraitStamp(character.Id),
             isOwner,
@@ -483,7 +531,7 @@ public static class WebsiteEndpoints
         return File.Exists(path) ? File.GetLastWriteTimeUtc(path).Ticks / TimeSpan.TicksPerSecond : 0;
     }
 
-    private const string PortraitRenderVersion = "web5";
+    private const string PortraitRenderVersion = "web8";
 
     private static async Task<(int CharacterType, Dictionary<string, int> Choices, string Fingerprint)?> DescribeAppearanceAsync(
         ulong id,

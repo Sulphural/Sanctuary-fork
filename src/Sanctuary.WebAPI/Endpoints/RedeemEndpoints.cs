@@ -38,6 +38,7 @@ public static partial class RedeemEndpoints
 
         group.MapPost("/characters/{id}/redeem", RedeemAsync).RequireAuthorization().RequireRateLimiting(WebsiteSecurity.AuthPolicy);
         group.MapGet("/rewards/pending", PendingRewardsAsync).RequireAuthorization();
+        group.MapGet("/account/redemptions", RedemptionHistoryAsync).RequireAuthorization();
         group.MapGet("/items/{id}/icon", ItemIcon).RequireRateLimiting(WebsiteSecurity.LookupPolicy);
 
         group.MapGet("/staff/codes", ListCodesAsync).RequireAuthorization();
@@ -150,6 +151,49 @@ public static partial class RedeemEndpoints
 
         httpContext.Response.Headers.CacheControl = "public, max-age=86400";
         return Results.File(png, "image/png");
+    }
+
+    private static async Task<IResult> RedemptionHistoryAsync(
+        ClaimsPrincipal principal,
+        ItemNames itemNames,
+        IDbContextFactory<DatabaseContext> dbContextFactory,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetUserId(principal, out var userId))
+            return Results.Unauthorized();
+
+        await using var dbContext = await dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        var redemptions = await dbContext.CodeRedemptions
+            .AsNoTracking()
+            .Where(x => x.UserId == userId)
+            .Select(x => new
+            {
+                x.Code,
+                x.RedeemCode.Description,
+                x.RedeemCode.Coins,
+                x.RedeemCode.StationCash,
+                x.RedeemCode.ItemDefinition,
+                x.RedeemCode.ItemCount,
+                x.Character.FirstName,
+                x.Character.LastName,
+                x.Created
+            })
+            .ToListAsync(cancellationToken);
+
+        return Results.Ok(redemptions
+            .OrderByDescending(x => x.Created)
+            .Select(x => new
+            {
+                code = x.Code,
+                description = x.Description,
+                coins = x.Coins,
+                stationCash = x.StationCash,
+                item = x.ItemDefinition is int item ? itemNames.NameOf(item) : null,
+                itemCount = x.ItemCount,
+                character = StaffEndpoints.FullName(x.FirstName, x.LastName),
+                redeemed = x.Created
+            }));
     }
 
     private static async Task<IResult> PendingRewardsAsync(
